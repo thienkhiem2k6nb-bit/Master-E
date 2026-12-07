@@ -1,0 +1,94 @@
+name: Run N-best edit voting
+
+# push / PR: unit tests + benchmark replay on the stored beams (no model needed).
+# Manual run (Actions tab -> "Run N-best edit voting" -> Run workflow): also corrects your own text
+# with CoEdIT (grammarly/coedit-large, ~3 GB, cached after the first run).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      text:
+        description: "Text to correct (separate several sentences with |)"
+        default: "I has went to the libary but it were closed|She go to school yesterday and buyed three apple."
+      mode:
+        description: "vote or filter"
+        type: choice
+        options: [vote, filter]
+        default: vote
+      tau:
+        description: "Support threshold tau"
+        default: "0.5"
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"
+
+jobs:
+  benchmark:
+    name: Tests + benchmark replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-minimal.txt
+      - name: Install spaCy + model
+        run: |
+          pip install -r requirements-minimal.txt
+          pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+      - name: Unit tests
+        run: python -m pytest -q tests/test_alignment.py tests/test_voting_filtering.py
+      - name: Benchmark replay (tau=0.5, T=0.1, all datasets)
+        run: |
+          {
+            echo '## Benchmark replay on stored CoEdIT beams'
+            echo '```'
+            python main.py --benchmark --examples 2 | grep -v -E ' done$|^Saved'
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-outputs
+          path: runs/main/
+
+  correct:
+    name: Correct your text with CoEdIT
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install spaCy + CoEdIT stack (CPU, versions from requirements.lock.txt)
+        run: |
+          pip install -r requirements-minimal.txt
+          pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+          pip install torch==2.14.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==5.20.2 tokenizers==0.23.3 sentencepiece==0.2.2
+      - name: Cache CoEdIT model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: hf-coedit-large-v1
+      - name: Correct text
+        env:
+          TEXT: ${{ inputs.text }}
+          MODE: ${{ inputs.mode }}
+          TAU: ${{ inputs.tau }}
+        run: |
+          IFS='|' read -ra SENTENCES <<< "$TEXT"
+          {
+            echo "## CoEdIT + N-best edit voting (mode=$MODE, tau=$TAU)"
+            echo '```'
+            python main.py --mode "$MODE" --tau "$TAU" --text "${SENTENCES[@]}" 2>&1 | grep -v -E 'Loading weights|[Ww]arn'
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
