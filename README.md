@@ -34,6 +34,18 @@ For a lightweight logic-only run without spaCy, add `--whitespace --no-features`
 
 Outputs: `results/outputs/<dataset>/coedit__vote_*.txt`, `coedit__filter_*.txt`, matching `.edits.jsonl` with per-edit support, and `voting_filtering_run.json` (timing). By default these **overwrite the historical outputs of the same name**; pass `--out-dir <dir>` (e.g. `--out-dir runs/conll14`) to write a new run elsewhere and keep `results/outputs/` untouched.
 
+## Correct your own text (`main.py`)
+`main.py` (also PyCharm: right-click → Run 'main') corrects any word or sentence you type: CoEdIT produces 4 beams, the beams vote on edits, and the corrected text is printed with every beam's weight and every edit's support. It needs the model stack pinned in `results/environment/requirements.lock.txt`; the first run downloads `grammarly/coedit-large` (~3 GB) and runs on CPU.
+
+```bash
+pip install torch==2.14.1+cpu --index-url https://download.pytorch.org/whl/cpu
+pip install transformers==5.20.2 sentencepiece==0.2.2
+python main.py                                   # type text; empty line quits
+python main.py --text "He dont like it" --quiet  # -> He doesn't like it.
+python main.py --mode filter --tau 0.6           # filtering, stricter threshold
+python main.py --benchmark                       # replay stored beams on all 3 datasets -> runs/main/
+```
+
 ## Web version (static HTML, runs in the browser)
 `web/` is an interactive page that reruns voting/filtering live: τ slider, temperature, uniform weights, Voting/Filtering/Top-1, per-sentence diffs with every candidate edit's support, historical-score and sentences-changed charts across τ, and a `.txt` download of the output.
 
