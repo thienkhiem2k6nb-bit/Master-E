@@ -78,3 +78,39 @@ def test_roundtrip_random_sentences():
         src = [rng.choice(vocab) for _ in range(rng.randint(0, 8))]
         tgt = [rng.choice(vocab) for _ in range(rng.randint(0, 8))]
         assert apply_edits(src, extract_edits(src, tgt)) == tgt
+
+
+def test_consecutive_insertions_stay_one_edit_and_survive_voting():
+    """Regression: 'x-y' -> 'x - y' used to give two insertions at one position; voting dropped 'y'."""
+    from gecalgo.voting import consensus_correction
+    src = "an environmentally-induced reduction".split()
+    hyp = "an environmentally - induced reduction".split()
+    edits = extract_edits(src, hyp)
+    inserts = [e for e in edits if e.start == e.end]
+    assert len({e.start for e in inserts}) == len(inserts)      # no two insertions at the same point
+    assert apply_edits(src, edits) == hyp
+    out = consensus_correction(src, [hyp], [0.0], tau=0.5).tokens
+    assert out == hyp
+
+
+def test_insertion_before_transposition_is_not_lost():
+    """Regression: ', therefore' -> '; therefore ,' gave an insertion overlapping a transposition."""
+    from gecalgo.voting import consensus_correction
+    src = "it rained , therefore we stayed".split()
+    hyp = "it rained ; therefore , we stayed".split()
+    edits = extract_edits(src, hyp)
+    assert not any(a.overlaps(b) for i, a in enumerate(edits) for b in edits[i + 1:])
+    assert consensus_correction(src, [hyp], [0.0], tau=0.5).tokens == hyp
+
+
+def test_single_hypothesis_edits_never_overlap_and_vote_back_to_it():
+    import random
+    from gecalgo.voting import consensus_correction
+    rng = random.Random(7)
+    vocab = "a b c , . ; - x-y".split()
+    for _ in range(500):
+        src = [rng.choice(vocab) for _ in range(rng.randint(0, 8))]
+        tgt = [rng.choice(vocab) for _ in range(rng.randint(1, 8))]
+        edits = extract_edits(src, tgt)
+        assert not any(a.overlaps(b) for i, a in enumerate(edits) for b in edits[i + 1:]), (src, tgt)
+        assert consensus_correction(src, [tgt], [0.0], tau=0.5).tokens == tgt, (src, tgt)

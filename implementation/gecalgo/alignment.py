@@ -194,9 +194,11 @@ def merge_ops(ops: list[tuple[str, int, int]], source: Sequence[str] | Sequence[
       2. A transposition T is always its own edit covering two source tokens.
       3. Inside a span, a boundary is inserted between a pure punctuation insertion/deletion and a
          following/preceding word-level operation, so that "I like it ." -> "I liked it !" yields two edits.
+      4. Edits of one target never overlap each other (see `Edit.overlaps`): neighbours that would, such as
+         two insertions at one source position or an insertion right before a transposition, are merged.
     """
     src, tgt = [t.text for t in as_tokens(source)], [t.text for t in as_tokens(target)]
-    edits: list[Edit] = []
+    spans: list[list[int]] = []          # [s_lo, s_hi, t_lo, t_hi] per edit, in source order
     group: list[tuple[str, int, int]] = []
 
     def flush() -> None:
@@ -207,7 +209,14 @@ def merge_ops(ops: list[tuple[str, int, int]], source: Sequence[str] | Sequence[
             s_hi = max(i + (2 if op == "T" else 1) for op, i, _ in part if op != "I") if any(op != "I" for op, _, _ in part) else part[0][1]
             t_lo = min(j for op, _, j in part if op != "D") if any(op != "D" for op, _, _ in part) else part[0][2]
             t_hi = max(j + (2 if op == "T" else 1) for op, _, j in part if op != "D") if any(op != "D" for op, _, _ in part) else part[0][2]
-            edits.append(Edit(s_lo, s_hi, tuple(src[s_lo:s_hi]), tuple(tgt[t_lo:t_hi])))
+            # Rule 4: one hypothesis must never yield edits that overlap each other (two insertions at the
+            # same source point, an insertion at the start of a replacement or transposition):
+            # resolve_overlaps would drop one of them and lose tokens. Re-merge such neighbours.
+            if spans and _spans_overlap(spans[-1], s_lo, s_hi):
+                prev = spans[-1]
+                prev[:] = [min(prev[0], s_lo), max(prev[1], s_hi), min(prev[2], t_lo), max(prev[3], t_hi)]
+            else:
+                spans.append([s_lo, s_hi, t_lo, t_hi])
         group.clear()
 
     for op in ops:
@@ -220,7 +229,12 @@ def merge_ops(ops: list[tuple[str, int, int]], source: Sequence[str] | Sequence[
         else:
             group.append(op)
     flush()
-    return edits
+    return [Edit(a, b, tuple(src[a:b]), tuple(tgt[c:d])) for a, b, c, d in spans]
+
+
+def _spans_overlap(prev: list[int], s_lo: int, s_hi: int) -> bool:
+    """Same overlap test as `Edit.overlaps`, on source spans only."""
+    return Edit(prev[0], prev[1], (), ()).overlaps(Edit(s_lo, s_hi, (), ()))
 
 
 def _split_group(group: list[tuple[str, int, int]], src: list[str], tgt: list[str]):
@@ -234,7 +248,15 @@ def _split_group(group: list[tuple[str, int, int]], src: list[str], tgt: list[st
         else:
             cur.append(op)
     parts.append(cur)
-    return parts
+    # Adjacent insertion-only parts sit at the same source position, so `resolve_overlaps` would treat them
+    # as conflicting and keep only one, silently dropping words ("x-y" -> "x - y" lost "y"). Keep them as one edit.
+    merged = [parts[0]]
+    for part in parts[1:]:
+        if all(op == "I" for op, _, _ in merged[-1]) and all(op == "I" for op, _, _ in part):
+            merged[-1] = merged[-1] + part
+        else:
+            merged.append(part)
+    return merged
 
 
 def _is_punct_op(op: tuple[str, int, int], src: list[str], tgt: list[str]) -> bool:
